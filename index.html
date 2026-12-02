@@ -316,7 +316,7 @@
 
 <script>
 var BOOT = null;
-var APP_VERSION = 'v25.2';  // keep in step with CACHE in sw.js
+var APP_VERSION = 'v25.3';  // keep in step with CACHE in sw.js
 var ICONS = { 'groceries':'🛒','fast food':'🍔','shopping':'🏷️','gas':'⛽','dates':'💕','household & baby':'🍼',
   'medical':'💊','one-off (from margin)':'📌','debt payment':'📉','other':'📦','fixed bill (budgeted)':'🧾','from fund':'🏦' };
 var SHORT = { 'one-off (from margin)':'One-off','debt payment':'Debt','household & baby':'Household','fast food':'Fast food','fixed bill (budgeted)':'Bill','from fund':'Fund' };
@@ -411,9 +411,11 @@ function viewOf(i) {
 }
 function apply(b) {
   if (!b) return;
+  var wasNow = serverBundle && serverBundle.nowIdx;                // the month that was "this month" before this payload
   serverBundle = b; snap(b); liveDay = !!b.todayKey;
   bundle = withWaiting(b);
-  var i = idx && b.monthsData && b.monthsData[idx] ? idx : b.idx;
+  var rolled = wasNow && b.nowIdx && b.nowIdx !== wasNow && idx === wasNow;   // a new month began (the 1st): follow it, not last month
+  var i = rolled ? b.nowIdx : idx && b.monthsData && b.monthsData[idx] ? idx : b.idx;
   render(viewOf(i));
 }
 /** Full load. With knownVer (S3: the snapshot's version on open) the server answers null when nothing changed, and
@@ -758,6 +760,7 @@ document.addEventListener('click', function (e) {
   if (a === 'cover') coverPanel(g('data-arg'));
   if (a === 'reward') editReward(r);
   if (a === 'textsize') textSizePanel();
+  if (a === 'logring') { var lr = state.rings.filter(function (x) { return x.key === g('data-arg'); })[0]; if (lr) { view = null; $('view').classList.remove('open'); openSheet(ringLoggable(lr)); } }
   if (a === 'cistart') openView('checkin');
   if (a === 'cilater') skipCheckin();
   if (a === 'ciplan') { var pv = $('ciPlan'); if (pv) pv.value = g('data-arg'); }
@@ -800,7 +803,8 @@ function renderView() {
       row(r.left >= 0 ? 'Left' : 'Over plan', money(Math.abs(r.left), true), { total:true, color: COLORS[r.status === 'none' ? 'green' : r.status] }) +
       (r.left < 0 && r.budgetRow ? '<button class="link" data-act="cover" data-arg="' + r.key + '"><span>Cover it from another budget</span><span>›</span></button>' : '') +
       (r.goal ? row(r.goal.label, r.goal.budget ? money(r.goal.spent) + ' / ' + money(r.goal.budget) : money(r.goal.spent) + ' spent', { act:'budget', row:r.goal.row, small:'0 = no goal' }) : '') +
-      '</div><div class="sec"><span>' + list.length + ' purchases</span></div><div class="card" style="margin-top:6px">' +
+      '</div>' + (s.idx === s.nowIdx && ringLoggable(r).length ? '<button class="link" data-act="logring" data-arg="' + esc(r.key) + '" style="margin-top:12px"><span>Log a purchase here</span><span>+</span></button>' : '') +   // Ask Larry Nov 27: a ring can be spent from, not only budgeted
+      '<div class="sec"><span>' + list.length + ' purchases</span></div><div class="card" style="margin-top:6px">' +
       (list.length ? list.map(recHtml).join('') : '<div class="muted">None this month.</div>') + '</div>';
   } else if (v.name === 'budgets') {
     title = 'Income & budgets';
@@ -1492,16 +1496,22 @@ function showAmt() {
   $('disp').className = 'display' + (entry.neg ? ' neg' : '');
   $('hint').textContent = entry.neg ? 'Refund' : '';
 }
-function openSheet() {
+/** The + sheet's categories this ring counts (fun: only your own, as on +). */
+function ringLoggable(r) {
+  var mine = (state.me + ' fun').toLowerCase();
+  return state.categories.filter(function (c) { var l = c.toLowerCase(); return (!/ fun$/.test(l) || l === mine) && r.cats.some(function (x) { return String(x).toLowerCase() === l; }); });
+}
+function openSheet(only) {
   if (!state) return;
+  if (!Array.isArray(only)) only = null;
   entry = { amt:'', neg:false, cat:'' }; showAmt();
   $('note').value = ''; $('where').value = ''; $('date').value = today(); $('save').textContent = 'Save';
   var mine = state.me + ' fun';
-  $('cats').innerHTML = state.categories.filter(function (c) { return !/ fun$/i.test(c) || c.toLowerCase() === mine.toLowerCase(); }).map(function (c) {
+  $('cats').innerHTML = state.categories.filter(function (c) { return (!/ fun$/i.test(c) || c.toLowerCase() === mine.toLowerCase()) && (!only || only.indexOf(c) >= 0); }).map(function (c) {
     var l = String(c).toLowerCase();
     if (/ fun$/.test(l)) return '<button data-c="' + esc(c) + '"><b>🎈</b>Fun</button>';
     return '<button data-c="' + esc(c) + '"><b aria-hidden="true">' + icon(c) + '</b>' + esc(SHORT[l] || c) + '</button>';
-  }).join('') + (state.oneOffCategory ? '<button data-c="' + esc(state.oneOffCategory) + '" data-in="1"><b aria-hidden="true">💵</b>Money in</button>' : '');   // v25: a gift, Venmo, a sale
+  }).join('') + (state.oneOffCategory && !only ? '<button data-c="' + esc(state.oneOffCategory) + '" data-in="1"><b aria-hidden="true">💵</b>Money in</button>' : '');   // v25: a gift, Venmo, a sale
   step('amount'); $('sheet').classList.add('open');
 }
 function step(s) { $('stepAmount').style.display = s === 'amount' ? 'flex' : 'none'; $('stepDetails').style.display = s === 'amount' ? 'none' : 'flex'; }
