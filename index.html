@@ -316,7 +316,7 @@
 
 <script>
 var BOOT = null;
-var APP_VERSION = 'v25.3';  // keep in step with CACHE in sw.js
+var APP_VERSION = 'v25.4';  // keep in step with CACHE in sw.js
 var ICONS = { 'groceries':'🛒','fast food':'🍔','shopping':'🏷️','gas':'⛽','dates':'💕','household & baby':'🍼',
   'medical':'💊','one-off (from margin)':'📌','debt payment':'📉','other':'📦','fixed bill (budgeted)':'🧾','from fund':'🏦' };
 var SHORT = { 'one-off (from margin)':'One-off','debt payment':'Debt','household & baby':'Household','fast food':'Fast food','fixed bill (budgeted)':'Bill','from fund':'Fund' };
@@ -462,9 +462,29 @@ function ring(svg, size, stroke, frac, color, doneFrac) {
     '" stroke-linecap="round" stroke-dasharray="' + (c * f) + ' ' + c + '" transform="rotate(-90 ' + h + ' ' + h + ')" style="transition:stroke-dasharray .6s ease"/>');
 }
 function ringFrac(r) { return r.budget > 0 ? r.spent / r.budget : (r.spent > 0 ? 1 : 0); }
+/** Weeks left in the month shown, today included (a whole month for a later one); null once the month is closed. */
+function weeksLeft() {
+  if (state.phase === 'past') return null;
+  var m = String(monthName()).match(/^(\w{3}) (\d{4})$/), mi = m ? MON.indexOf(m[1]) : -1;
+  if (mi < 0) return null;
+  var dim = new Date(Number(m[2]), mi + 1, 0).getDate(), t = today();
+  var days = t.slice(0, 7) === m[2] + '-' + ('0' + (mi + 1)).slice(-2) ? dim - Number(t.slice(8, 10)) + 1 : dim;
+  return Math.max(1, days) / 7;
+}
+/** Ask Larry Dec 1: a budget in dollars, not only a %. left: "$84 left of $200" (or "$12 over the $40 plan");
+ *  week: "about $22/week" for the rest of the month, "$84 this week" in its last 7 days, Food: this shopping week's
+ *  groceries; '' with no budget or nothing left. */
+function budgetWords(r) {
+  var when = state.phase === 'current' ? ' this month' : ' in ' + String(monthName()).slice(0, 3);
+  if (!(r.budget > 0)) return { left: r.spent ? money(r.spent) + ' spent' : 'not set yet', when: r.spent ? when : '', week: '', pct: '' };
+  var w = weeksLeft(), gw = r.key === 'food' && state.phase === 'current' && state.groceryWeek, week = '';
+  if (w && r.left >= 0.5) week = gw ? money(Math.max(0, gw.left)) + ' left this week' : w <= 1 ? money(r.left) + ' this week' : 'about ' + money(r.left / w) + '/week';
+  return { left: r.left >= 0 ? money(r.left) + ' left of ' + money(r.budget) : money(-r.left) + ' over the ' + money(r.budget) + ' plan', when: when,
+    week: week, pct: Math.round(r.spent / r.budget * 100) + '% used' };
+}
 function ringHtml(r, id, size) {
   var pct = r.budget > 0 ? Math.round(r.spent / r.budget * 100) + '%' : '–';
-  var said = r.label + ', ' + (r.budget > 0 ? (r.left >= 0 ? money(r.left) + ' left' : money(-r.left) + ' over plan') : money(r.spent) + ' spent') + (r.planned ? ', ' + money(r.planned) + ' planned' : '');
+  var bw = budgetWords(r), said = r.label + ', ' + bw.left + bw.when + (bw.week ? ', ' + bw.week : '') + (r.planned ? ', ' + money(r.planned) + ' planned' : '');
   return '<div class="ring" role="img" aria-label="' + esc(said) + '" style="width:' + size + 'px;height:' + size + 'px"><svg aria-hidden="true" id="' + id + '" width="' + size + '" height="' + size +
     '"></svg><span aria-hidden="true" class="num" style="font-size:min(' + (size > 100 ? 1.76 : 0.94) + 'rem, ' + Math.round(size * 0.22) + 'px)">' + pct + '</span></div>';
 }
@@ -552,12 +572,10 @@ function renderHome() {
     (due.length ? '<button data-tab="bills"><i>●</i>' + due.length + ' bill' + (due.length > 1 ? 's' : '') + ' to pay</button>' : '') +
     (newReplies ? '<button data-view="ask">Larry replied</button>' : '');
   var shown = s.rings;                                    // both fun rings, side by side (Ask Larry, Nov 25); no comparison copy
-  var gw = s.phase === 'current' && s.groceryWeek;
   $('rings').innerHTML = shown.map(function (r, i) {
-    var sub = r.key === 'food' && gw ? money(Math.max(0, gw.left)) + ' this week' :
-      r.budget > 0 ? (r.left >= 0 ? money(r.left) + ' left' : money(-r.left) + ' over plan') : (r.spent ? money(r.spent) + ' spent' : 'not set yet');
+    var bw = budgetWords(r);                              // Ask Larry Dec 1: dollars, and what that is per week
     return '<button class="rc" data-ring="' + r.key + '">' + ringHtml(r, 'r' + i, 72) + '<div class="name">' + esc(r.label) +
-      '</div><div class="sub">' + sub + '</div></button>';
+      '</div><div class="sub">' + esc(bw.left) + '</div>' + (bw.week ? '<div class="sub wk">' + esc(bw.week) + '</div>' : '') + '</button>';
   }).join('');
   shown.forEach(function (r, i) { ring($('r' + i), 72, 9, ringFrac(r), COLORS[r.status], r.planned ? ringFrac({ budget: r.budget, spent: r.spent - r.planned }) : undefined); });
   var d = s.debt;
@@ -607,10 +625,22 @@ function renderSpend() {
   $('p-spend').innerHTML = '<div class="card rows" style="margin-top:4px">' +
     (oo.items.length ? row('One-offs this month', money(oo.used, true) + ' used' + (oo.planned ? ' · ' + money(oo.planned, true) + ' planned' : ''), { small: oo.items.map(function (x) { return x.where + ' ' + money(x.amount); }).join(' · ') }) : '') +
     row('Flex spent', money(m.flexSpent) + ' <span class="muted">/ ' + money(m.flexBudget) + '</span>', { act:'view', arg:'breakdown' }) + '</div>' +
+    catsHtml(s) +
     '<div class="fchips" style="margin-top:12px">' + cats.map(function (c) {
       return '<button data-filter="' + esc(c) + '" class="' + (c === filter ? 'on' : '') + '">' + (c === 'All' ? 'All' : icon(c) + ' ' + esc(SHORT[c.toLowerCase()] || c)) + '</button>';
     }).join('') + '</div><div class="sec"><span>' + ps.length + ' entries</span><span>' + money(tot, true) + '</span></div>' +
     '<div class="card" style="margin-top:6px">' + (ps.length ? ps.map(recHtml).join('') : '<div class="muted">Nothing logged.</div>') + '</div>';
+}
+/** Ask Larry Dec 1: each spending category in dollars ("$84 left of $200 this month"), per week, then the %. */
+function catsHtml(s) {
+  var rs = s.rings.filter(function (r) { return r.budget > 0 || r.spent; });
+  if (!rs.length) return '';
+  return '<div class="sec"><span>' + (s.phase === 'current' ? 'Left to spend this month' : 'By category, ' + esc(monthName())) + '</span></div><div class="card rows" id="catLeft" style="margin-top:6px">' +
+    rs.map(function (r) {
+      var bw = budgetWords(r), more = [bw.week, bw.pct].filter(String).join(' · ');
+      return '<button class="r edit" data-ring="' + esc(r.key) + '"><span class="l"><b>' + esc(r.label) + '</b><span class="bwl" style="display:block;margin-top:2px' +
+        (r.budget > 0 && r.left < 0 ? ';color:' + COLORS[r.status] : '') + '">' + esc(bw.left + bw.when) + '</span>' + (more ? '<small>' + esc(more) + '</small>' : '') + '</span><span class="v"></span></button>';
+    }).join('') + '</div>';
 }
 function shortDay(v) { var m = String(v).match(/^(\d{4})-(\d\d)-(\d\d)$/); return m ? MON[Number(m[2]) - 1] + ' ' + Number(m[3]) : String(v); }
 function paidText(b) {
@@ -798,7 +828,9 @@ function renderView() {
     if (!r) { view = null; $('view').classList.remove('open'); return; }
     title = r.label;
     var list = s.purchases.filter(function (p) { return r.cats.some(function (c) { return c.toLowerCase() === p.category.toLowerCase(); }); });
-    html = '<div style="text-align:center;margin:8px 0">' + ringHtml(r, 'vr', 160) + '</div><div class="card rows">' +
+    var bw = budgetWords(r);                              // Ask Larry Dec 1: the dollars first, under the ring
+    html = '<div style="text-align:center;margin:8px 0">' + ringHtml(r, 'vr', 160) + '<div class="bwl" style="font-weight:700;font-size:1.059rem">' + esc(bw.left + bw.when) + '</div>' +
+      (bw.week ? '<div class="bwl muted" style="font-size:0.882rem;margin-top:2px">' + esc(bw.week + (/this week/.test(bw.week) || s.phase !== 'current' ? '' : ' for the rest of the month')) + '</div>' : '') + '</div><div class="card rows">' +
       row('Budget', money(r.budget, true), r.budgetRow ? { act:'budget', row:r.budgetRow, small: monthName() + ' · tap to change' } : {}) + row('Spent', money(r.spent, true)) +
       row(r.left >= 0 ? 'Left' : 'Over plan', money(Math.abs(r.left), true), { total:true, color: COLORS[r.status === 'none' ? 'green' : r.status] }) +
       (r.left < 0 && r.budgetRow ? '<button class="link" data-act="cover" data-arg="' + r.key + '"><span>Cover it from another budget</span><span>›</span></button>' : '') +
