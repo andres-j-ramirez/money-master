@@ -319,7 +319,7 @@
 
 <script>
 var BOOT = null;
-var APP_VERSION = 'v27';  // keep in step with CACHE in sw.js
+var APP_VERSION = 'v28';  // keep in step with CACHE in sw.js
 var ICONS = { 'groceries':'🛒','fast food':'🍔','shopping':'🏷️','gas':'⛽','dates':'💕','household & baby':'🍼',
   'medical':'💊','one-off (from margin)':'📌','debt payment':'📉','other':'📦','fixed bill (budgeted)':'🧾','from fund':'🏦' };
 var SHORT = { 'one-off (from margin)':'One-off','debt payment':'Debt','household & baby':'Household','fast food':'Fast food','fixed bill (budgeted)':'Bill','from fund':'Fund' };
@@ -481,7 +481,7 @@ function budgetWords(r) {
   var when = state.phase === 'current' ? ' this month' : ' in ' + String(monthName()).slice(0, 3);
   if (!(r.budget > 0)) return { left: r.spent ? money(r.spent) + ' spent' : 'not set yet', when: r.spent ? when : '', week: '', pct: '' };
   var w = weeksLeft(), gw = r.key === 'food' && state.phase === 'current' && state.groceryWeek, week = '';
-  if (w && r.left >= 0.5) week = gw ? money(Math.max(0, gw.left)) + ' left this week' : w <= 1 ? money(r.left) + ' this week' : 'about ' + money(r.left / w) + '/week';
+  if (w && r.left >= 0.5) week = gw ? money(Math.max(0, gw.left)) + ' left this week' + (gw.plan ? ' of the ' + money(gw.plan) + ' plan' : '') : w <= 1 ? money(r.left) + ' this week' : 'about ' + money(r.left / w) + '/week';
   return { left: r.left >= 0 ? money(r.left) + ' left of ' + money(r.budget) : money(-r.left) + ' over the ' + money(r.budget) + ' plan', when: when,
     week: week, pct: Math.round(r.spent / r.budget * 100) + '% used' };
 }
@@ -673,10 +673,10 @@ function renderBills() {
   var leftToPay = live.filter(function (b) { return !b.paid; }).reduce(function (t, b) { return t + b.amount; }, 0);
   $('p-bills').innerHTML = '<div class="card" style="margin-top:4px"><div class="debtrow"><span class="when">' + paid.length + ' of ' + live.length +
     ' paid</span><span class="muted">' + money(leftToPay) + ' to go</span></div><div class="bar"><i style="width:' + (live.length ? paid.length / live.length * 100 : 0) +
-    '%"></i></div><div class="muted" style="font-size:0.824rem">' + (manual.length ? manual.length + ' to pay by hand: ' + esc(manual.map(function (b) { return b.label; }).join(', ')) : 'Everything else is autopay.') +
+    '%"></i></div><div class="muted" style="font-size:0.824rem">' + (manual.length ? manual.length + ' to pay by hand: ' + esc(manual.map(function (b) { return b.label; }).filter(function (x, i, l) { return l.indexOf(x) === i; }).join(', ')) : 'Everything else is autopay.') +
     '</div></div><div class="card rows">' + bills.map(function (b) {
-      var sub = [b.dueDay !== '' ? 'due ' + ord(b.dueDay) : 'no due day', b.autopay ? 'autopay' : 'by hand', paidText(b), b.estimate || ''].filter(String).join(' · ');   // v25: "estimate — update when the renewal letter comes"
-      return '<div class="r" style="' + (b.amount > 0 ? '' : 'opacity:.45') + '"><button class="chk' + (b.paid ? ' on' : '') + '" data-paid="' + b.row + '"' +
+      var sub = [b.visit ? shortDay(b.visit) + ' · visit ' + b.repeat.i + ' of ' + b.repeat.n + ', every ' + (b.repeat.every === 7 ? 'week' : '2 weeks') : b.dueDay !== '' ? 'due ' + ord(b.dueDay) : 'no due day', b.autopay ? 'autopay' : 'by hand', paidText(b), b.estimate || ''].filter(String).join(' · ');   // v28: one row per visit   // v25: "estimate — update when the renewal letter comes"
+      return '<div class="r" style="' + (b.amount > 0 ? '' : 'opacity:.45') + '"><button class="chk' + (b.paid ? ' on' : '') + '" data-paid="' + b.row + '"' + (b.visit ? ' data-visit="' + b.visit + '"' : '') +
         (b.paid && b.paid.how !== 'manual' ? ' style="opacity:.6"' : '') + '>' + (b.paid ? '✓' : '') +
         '</button><button class="l" data-bill="' + b.row + '" style="text-align:left">' + esc(b.label) + '<small>' + esc(sub) + '</small></button><button class="v" data-bill="' + b.row + '">' +
         money(b.amount, true) + '</button></div>';
@@ -775,7 +775,7 @@ document.addEventListener('click', function (e) {
   if (t.hasAttribute('data-ring')) return openView('ring', g('data-ring'));
   if (t.hasAttribute('data-tab')) return setTab(g('data-tab'));
   if (t.hasAttribute('data-view')) return openView(g('data-view'));
-  if (t.hasAttribute('data-paid')) return togglePaid(Number(g('data-paid')));
+  if (t.hasAttribute('data-paid')) return togglePaid(Number(g('data-paid')), g('data-visit') || '');
   if (t.hasAttribute('data-fundmove')) return toggleMoved(Number(g('data-fundmove')), Number(g('data-m')) || idx);
   if (t.hasAttribute('data-up')) return confirmPlanned(Number(g('data-up')));
   if (t.hasAttribute('data-debt')) return debtPanel(Number(g('data-debt')));
@@ -907,13 +907,15 @@ function renderView() {
       row('Cushion', '− ' + money(sf.cushion, true)) +
       row('Safe to send', money(Math.max(0, sf.value), true), { total:true }) + '</div>' +
       (sf.parts.undated ? '<div class="muted" style="font-size:0.765rem;margin:6px 4px 0">' + money(sf.parts.undated, true) + ' of bills has no due day and isn\'t in this list.</div>' : '') +
+      holidayWords(sf) + (sf.turn ? '<div class="muted" style="font-size:0.765rem;margin:6px 4px 0">Looks past the month-turn, through ' + esc(sf.turn.label) + ', so ' + esc(sf.turn.month) + '\'s rent and daycare are weighed against the paychecks around them.</div>' : '') +
+      groceryWords(sf) +
       '<div class="sec"><span>Checking through ' + esc(sf.throughLabel) + '</span></div><div class="card rows" style="margin-top:6px">' +
       sf.forecast.map(function (e) { return row(e.label, money(e.balance, true), { small: e.date.slice(5).replace('-', '/') + ' · ' + (e.amount < 0 ? '−' : '+') + money(Math.abs(e.amount), true), color: e.balance < sf.cushion ? 'var(--red)' : '' }); }).join('') + '</div>' +
       (sf.warn ? '<div class="alert" style="background:#ff9f0a22;color:var(--red);border-radius:12px;padding:10px 12px;margin-top:10px;font-size:0.824rem">Lowest point ' + money(sf.low, true) + ' is under the cushion. Hold extra debt payments until payday.</div>' : '') +
       '<div class="sec"><span>Paydays · tap one that\'s different</span></div><div class="card rows" style="margin-top:6px">' + (sf.payPlan || sf.paydays).map(function (p) {
         return row(p.who, money(p.amount, true) + (p.note ? ' (' + esc(p.note) + ')' : ''), { act: 'payday', arg: p.who + '|' + p.date, small: p.label + (p.usual !== undefined && Math.abs(p.amount - p.usual) > 0.004 ? ' · usually ' + money(p.usual, true) : '') });
       }).join('') + '</div>';
-    html += '<button class="save" style="margin-top:14px;background:var(--card2);color:var(--blue)" data-act="moneyset">Cushion, Baby Step 1 and paydays</button>';
+    html += '<button class="save" style="margin-top:14px;background:var(--card2);color:var(--blue)" data-act="moneyset">Cushion, groceries plan and paydays</button>';
   } else if (v.name === 'allocate') {
     title = 'Move money today'; html = allocateHtml(s);
   } else if (v.name === 'import') {
@@ -1072,19 +1074,27 @@ function editBudget(r, extra) {
   openModal({ title: l.label, sub: budgetSub(l) + (extra || ''), fields: [{ id:'value', label:'Amount', type:'money', value:l.value, required:true }],
     onSave: function (v) { call('setBudget', [{ row:r, monthIdx:idx, value:v.value, expected:l.value }], function (res) { done(res.state, res.note || 'Saved'); }); } });
 }
-function billBy(r) { return state.bills.filter(function (b) { return b.row === r; })[0]; }
+function billBy(r, visit) { return state.bills.filter(function (b) { return b.row === r && (!visit || b.visit === visit); })[0]; }
 function editBill(r) {
-  var b = billBy(r), l = budgetLine(r);
+  var b = billBy(r), l = budgetLine(r), rp = b.repeat || null;
+  var month = l ? l.value : b.amount;                    // v28: a bill with visits: the month's total is the Budget line
   var later = state.months.map(function (m, i) { return [i + 1, m]; }).slice(state.idx - 1);
-  openModal({ title: b.label, sub: 'Amount: ' + budgetSub(l),
-    fields: [{ id:'amount', label:'Amount a month', type:'money', value:b.amount, required:true }, { id:'dueDay', label:'Due day (1-31)', type:'int', value:b.dueDay, placeholder:'e.g. 1' },
+  openModal({ title: b.label, sub: 'Amount: ' + budgetSub(l) + (rp ? '. ' + money(rp.each, true) + ' a visit, so the month\'s total follows the number of visits.' : ''),
+    fields: [{ id:'amount', label:'Amount a month', type:'money', value:month, required:true },
+      { id:'often', label:'How often', type:'select', value: rp ? String(rp.every) : '', options: [['', 'Once a month'], ['14', 'Every 2 weeks'], ['7', 'Every week']] },
+      { id:'anchor', label:'Every 1 or 2 weeks: the date of one visit', type:'date', value: rp ? rp.anchor : '' },
+      { id:'each', label:'Every 1 or 2 weeks: each visit costs', type:'money', value: rp ? rp.each : '' },
+      { id:'dueDay', label:'Due day (1-31, once a month)', type:'int', value: rp ? '' : b.dueDay, placeholder:'e.g. 1' },
       { id:'autopay', label:'Autopay (the bank pays it; checks itself off after the due day)', type:'bool', value:b.autopay }, { id:'note', label:'Note', type:'text', value:b.note },
       { id:'endAfter', label:'Ends after (optional)', type:'select', numeric:true, value:'', options:[['', 'Keeps going']].concat(later) }],
+    check: function (v) { return v.often && (!v.anchor || !(v.each > 0)) ? 'Every 1 or 2 weeks: add the date of one visit and what each costs.' : ''; },
     onSave: function (v) {
-      var steps = [];
-      if (v.amount !== b.amount) steps.push(['setBudget', { row:r, monthIdx:idx, value:v.amount, expected:b.amount }]);
+      var steps = [], repeat = v.often ? { every: Number(v.often), anchor: v.anchor, each: v.each } : null;
+      if (!repeat && v.amount !== month) steps.push(['setBudget', { row:r, monthIdx:idx, value:v.amount, expected:month }]);
       if (v.endAfter !== '' && v.endAfter < state.months.length) steps.push(['setBudget', { row:r, monthIdx:v.endAfter + 1, value:0 }]);
-      steps.push(['setBill', { row:r, dueDay:v.dueDay, autopay:v.autopay, note:v.note, expected:b.updated || 0, monthIdx:idx }]);
+      var bill = { row:r, dueDay: repeat ? '' : v.dueDay, autopay:v.autopay, note:v.note, expected:b.updated || 0, monthIdx:idx };
+      if (repeat || rp) bill.repeat = repeat;               // v28: set, change or clear the dates (the server sets each month's total)
+      steps.push(['setBill', bill]);
       runSteps(steps, 'Saved');
     } });
 }
@@ -1097,12 +1107,13 @@ function runSteps(steps, msg, notes) {
     done(res.state || res, notes.length ? notes.join(' ') : msg);
   });
 }
-function togglePaid(r) {
-  var b0 = billBy(r);
+function togglePaid(r, visit) {
+  var b0 = billBy(r, visit);
   if (b0.paid && b0.paid.how !== 'manual') return toast(b0.paid.how === 'autopay' ? 'Paid by autopay. Turn autopay off in the bill to check it by hand.' : 'Paid by a logged purchase.');
   var b = b0;
   b.paid = b.paid ? null : { on:'now', by:state.me }; renderBills();          // optimistic
-  call('setPaid', [{ row:r, monthIdx:idx, paid: !!b.paid }], function (s) { apply(s); });
+  var req = { row:r, monthIdx:idx, paid: !!b.paid }; if (visit) req.visit = visit;   // v28: one visit
+  call('setPaid', [req], function (s) { apply(s); });
 }
 function debtBy(r) { return state.debt.debts.filter(function (d) { return d.row === r; })[0]; }
 function editMin(r) {
@@ -1278,7 +1289,7 @@ function allocateHtml(s) {
     (a.payExtra || []).map(function (p) { return '<div class="muted" style="font-size:0.765rem;margin-top:4px">' + esc(poss(p.who)) + ' ' + esc(p.label) + ' paycheck is ' + money(Math.abs(p.diff), true) + (p.diff < 0 ? ' less' : ' more') + (p.note ? ' (' + esc(p.note) + ')' : '') +
       '. It\'s the 3rd in ' + ['January','February','March','April','May','June','July','August','September','October','November','December'][Number(p.date.slice(5, 7)) - 1] + ' and the budget counts 2, so the leftover stays the same.</div>'; }).join('') +
     ((a.freed || []).length ? '<div class="muted" style="font-size:0.765rem;margin-top:4px">Freed this month: ' + a.freed.map(function (f) { return esc(f.name) + ' ' + money(f.amount, true) + ' (skipped)'; }).join(', ') + '</div>' : '') +
-    (s.money.safe && s.money.safe.groceryByPace ? '<div class="muted" style="font-size:0.765rem;margin-top:4px">Groceries are counted at your recent ~' + money(s.money.safe.groceryPace) + '/week. Spend less and this frees up on its own.</div>' : '') + '</div>';
+    groceryWords(s.money.safe) + '</div>';
   html += '<div class="sec"><span>Move money today</span></div>' + moveTodayHtml(s) + wentHtml(a);   // v27: one checklist, in order
   if (a.left <= 0) return html + '<div class="card muted">Nothing left over to give a job right now. That\'s okay: the plan still works.</div>';   // v27: set-asides are in "Move money today"
   html += '<div class="sec"><span>Is it safe to move?</span></div><div class="card" style="margin-top:6px">' + a.checks.map(function (c) {
@@ -1299,6 +1310,21 @@ function allocateHtml(s) {
   return html;
 }
 /** v27: one checklist, in order: balance → set-asides → savings → extra to debt. */
+/** v28: the grocery plan next to the pace (Safe to send counts the larger). */
+function groceryWords(sf) {
+  if (!sf) return '';
+  var t = sf.groceryPlan > 0 ? 'Groceries: your plan is ' + money(sf.groceryPlan) + '/week; the last 4 weeks ran ~' + money(sf.groceryPace) + '/week.' + (sf.groceryByPace ? ' Safe to send counts the ~' + money(sf.groceryPace) + ' until the pace comes down.' : '')
+    : sf.groceryByPace ? 'Groceries are counted at your recent ~' + money(sf.groceryPace) + '/week. Spend less and this frees up on its own.' : '';
+  return t ? '<div class="muted" style="font-size:0.765rem;margin-top:4px">' + t + '</div>' : '';
+}
+/** v28: a payday on a bank holiday, when bills before a late paycheck would take checking under the cushion. */
+function holidayWords(sf, small) {
+  return ((sf && sf.holidays) || []).filter(function (h) { return h.warn; }).map(function (h) {
+    var t = h.label + ' is ' + h.name + ': ' + poss(h.who) + ' paycheck may land ' + h.early + ' or ' + h.late + '. If it\'s ' + h.late + ', ' +
+      h.bills.map(function (b) { return b.label + ' ' + money(b.amount); }).join(', ') + ' come' + (h.bills.length > 1 ? '' : 's') + ' out first and checking dips to ' + money(h.lateBalance) + '.';
+    return small ? t : '<div class="alert" style="background:#ff9f0a22;color:var(--amber);border-radius:12px;padding:10px 12px;margin-top:10px;font-size:0.824rem">' + esc(t) + '</div>';
+  }).join(small ? ' ' : '');
+}
 function moveTodayHtml(s) {
   var a = s.allocate; if (!a) return '';
   var fn = a.fundsNow || { list: [], idx: idx, month: '' }, left = fn.list.filter(function (f) { return !f.moved; });
@@ -1446,7 +1472,7 @@ function renderMoney() {
   $('safeCard').innerHTML = !sf ? '<h2><span>Safe to send to ' + tgtName + '</span></h2><div class="muted" style="font-size:0.824rem">Add the checking balance to see it.</div>' + acct :
     '<h2><span>Safe to send to ' + tgtName + ' today</span> <button class="lnk" data-view="safe" aria-label="Safe to send details">Details ›</button></h2>' +
     '<button data-view="safe" class="safe-val" aria-label="Safe to send today: ' + (sf.value > 0 ? money(sf.value) : 'hold for now') + '. Opens the details.">' + (sf.value > 0 ? money(sf.value) : 'Hold for now') + '</button>' +
-    '<div class="safe-why">' + (sf.warn ? 'Checking runs low until ' + esc(sf.throughLabel) + ', so extra payments wait. ' : 'Keeps a ' + money(sf.cushion) + ' cushion in checking. ') + pay +
+    '<div class="safe-why">' + (sf.warn ? 'Checking runs low until ' + esc(sf.throughLabel) + ', so extra payments wait. ' : 'Keeps a ' + money(sf.cushion) + ' cushion in checking. ') + pay + esc(holidayWords(sf, true) ? holidayWords(sf, true) + ' ' : '') +
     (mo.babySteps.readyForDebt > 0 ? money(mo.babySteps.readyForDebt) + ' in savings is ready for debt.' : '') + '</div>' + acct;
 }
 function editBalance(acct) {
@@ -1480,11 +1506,12 @@ function editMoneySettings() {
   var st = state.money.settings, p = st.paydays.concat([{}, {}]);
   openModal({ title: 'Cushion and paydays', sub: 'The cushion is the least you want left in checking. Paydays repeat every 2 weeks from the date given.',
     fields: [{ id:'cushion', label:'Checking cushion', type:'money', value: st.cushion, required:true }, { id:'bs1', label:'Baby Step 1 target', type:'money', value: st.bs1Target, required:true },
+      { id:'groc', label:'Groceries plan a week (optional)', type:'money', value: st.groceryWeek || '' },
       { id:'w0', label:'Payday 1: who', type:'text', value: p[0].who }, { id:'d0', label:'Payday 1: a recent payday', type:'date', value: p[0].anchor }, { id:'a0', label:'Payday 1: amount', type:'money', value: p[0].amount },
       { id:'w1', label:'Payday 2: who', type:'text', value: p[1].who }, { id:'d1', label:'Payday 2: a recent payday', type:'date', value: p[1].anchor }, { id:'a1', label:'Payday 2: amount', type:'money', value: p[1].amount }],
     onSave: function (v) {
       var pays = [[v.w0, v.d0, v.a0], [v.w1, v.d1, v.a1]].filter(function (x) { return x[0] && x[1] && x[2] !== ''; }).map(function (x, i) { return { who: x[0], anchor: x[1], every: 14, amount: x[2], note: (st.paydays[i] || {}).note || '' }; });
-      call('setMoneySettings', [{ cushion: v.cushion, bs1Target: v.bs1, paydays: pays, expected: st, monthIdx: idx }], function (s) { done(s, 'Saved'); });
+      call('setMoneySettings', [{ cushion: v.cushion, bs1Target: v.bs1, paydays: pays, groceryWeek: v.groc === '' ? 0 : v.groc, expected: st, monthIdx: idx }], function (s) { done(s, 'Saved'); });
     } });
 }
 function csvPicked(file) {

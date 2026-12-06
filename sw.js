@@ -1,7 +1,7 @@
 // App shell cache: open instantly, update in the background. API calls (another origin) are never cached.
 // Release: bump CACHE (and APP_VERSION in index.html). The new worker fetches a fresh shell (bypassing the HTTP cache),
 // takes over at once, and the page reloads itself at a quiet moment (index.html, registerSW).
-const CACHE = 'money-shell-v27';
+const CACHE = 'money-shell-v28';
 const SHELL = ['./', 'index.html', 'config.js', 'manifest.webmanifest', 'icon-180.png', 'icon-192.png', 'icon-512.png'];
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL.map((u) => new Request(u, { cache: 'reload' })))));
