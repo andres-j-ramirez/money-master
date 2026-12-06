@@ -163,6 +163,8 @@
   .display { text-align:center; font-size:min(3.294rem, 15vw); font-weight:800; margin:6px 0 2px; letter-spacing:-1px; white-space:nowrap; }
   .display.neg { color:var(--green); }
   .hint { text-align:center; font-size:0.824rem; color:var(--muted); height:18px; }
+  .dup { font-size:0.882rem; color:var(--amber); margin-top:10px; }
+  .dup:empty { display:none; }
   .keys { display:grid; grid-template-columns:repeat(4,1fr); gap:8px; margin:10px 0 14px; }
   .keys button { height:54px; border-radius:14px; background:var(--card2); font-size:1.529rem; font-weight:600; }
   .keys .alt { color:var(--muted); font-size:1.176rem; } .keys .wide { grid-column:span 4; }
@@ -289,6 +291,7 @@
       <input id="where" placeholder="Store or debt (optional)" autocomplete="off"></div>
     <div class="field"><label>Note</label><input id="note" placeholder="Optional" autocomplete="off"></div>
     <div class="field"><label>Date</label><input id="date" type="date"></div>
+    <div class="dup" id="dup" role="status"></div>
     <div style="height:18px"></div>
     <button class="save" id="save">Save</button>
   </div>
@@ -316,7 +319,7 @@
 
 <script>
 var BOOT = null;
-var APP_VERSION = 'v25.5';  // keep in step with CACHE in sw.js
+var APP_VERSION = 'v26';  // keep in step with CACHE in sw.js
 var ICONS = { 'groceries':'🛒','fast food':'🍔','shopping':'🏷️','gas':'⛽','dates':'💕','household & baby':'🍼',
   'medical':'💊','one-off (from margin)':'📌','debt payment':'📉','other':'📦','fixed bill (budgeted)':'🧾','from fund':'🏦' };
 var SHORT = { 'one-off (from margin)':'One-off','debt payment':'Debt','household & baby':'Household','fast food':'Fast food','fixed bill (budgeted)':'Bill','from fund':'Fund' };
@@ -1291,7 +1294,7 @@ function allocateHtml(s) {
     (ty && ty.lower ? '<div class="muted" style="font-size:0.765rem;margin-top:4px">On a typical month (two paychecks each, full rent and bills): about ' + money(ty.extra) + ' extra a month, debt-free ' + esc(ty.debtFree) +
       (ty.onBudget && ty.onBudget.debtFree !== ty.debtFree ? '. If flex keeps to its ' + money(ty.onBudget.flex) + ' budget: ' + esc(ty.onBudget.debtFree) : '') + '.</div>' : '') +
     (t ? '<div class="muted" style="font-size:0.765rem;margin-top:4px">' + (t.interest !== null ? esc(t.name) + ' costs about ' + money(t.interest, true) + ' a month in interest (APR ' + (t.apr * 100).toFixed(2).replace(/\.?0+$/, '') + '%).' : 'Add ' + esc(t.name) + '\'s APR on Debts to see what it costs in interest.') + '</div>' : '') + '</div>';
-  if (debtOk && a.ready > 0) html += '<button class="save" style="margin-top:14px" data-act="allocdebt">Send to ' + esc(t ? t.name : 'debt') + '</button>' +
+  if (debtOk && (a.extra ? a.extra.max : a.ready) > 0) html += '<button class="save" style="margin-top:14px" data-act="allocdebt">Extra to ' + esc(t ? t.name : 'debt') + '</button>' +
     '<button class="save" style="margin-top:10px;background:var(--card2);color:var(--blue)" data-act="allocsave">Put some in savings</button>';
   return html + fundsHtml(a, open);
 }
@@ -1304,17 +1307,52 @@ function fundsHtml(a, open) {
     }).join('') + '<div class="muted" style="font-size:0.765rem;margin-top:4px">' + (a.setAsideOn ? 'Move them on ' + esc(a.setAsideOn) + ', after the month\'s first paycheck. ' : '') + 'Already in the budget, so they don\'t use the leftover.' + (open.length ? '' : ' All moved ✓') + '</div></div>';
   return html;
 }
-/** Amount panel for the leftover, never more than "Safe to move now" (the server caps it at Safe to send). */
+/**
+ * v26: one "Extra to debt" flow. Up to Safe to send (less what moved since the balance), dated today so it always comes
+ * off checking, and last month's leftover is filled first ("$800: $396.51 from November's leftover, $403.49 from
+ * December's"). Going past the leftovers is allowed (checking covers it); the panel says so in plain words.
+ */
+function extraSplit(x, amt) { var p = x.prev ? Math.max(0, Math.min(amt, x.prev.left)) : 0; return { prev: r2(p), cur: r2(Math.max(0, amt - p)) }; }
+function extraFrom(x, amt) {
+  if (!(amt > 0) || !x.cur) return '';
+  var sp = extraSplit(x, amt), parts = [];
+  if (sp.prev > 0) parts.push(money(sp.prev, true) + ' from ' + x.prev.name + '\'s leftover');
+  if (sp.cur > 0) parts.push(money(sp.cur, true) + ' from ' + x.cur.name + (sp.prev > 0 ? '\'s' : '\'s leftover'));
+  return parts.join(', ');
+}
+function extraWords(x, amt) {
+  var from = extraFrom(x, amt); if (!from) return '';
+  var over = r2(extraSplit(x, amt).cur - x.cur.left);
+  return from + '.' + (over > 0.004 ? ' That\'s ' + money(over, true) + ' more than ' + x.cur.name + '\'s leftover, so ' + x.cur.name + '\'s plan goes ' + money(over, true) + ' over on paper. Checking still covers it.' : '');
+}
+function extraPanel() {
+  var a = state.allocate; if (!a || (a.jobs || []).indexOf('debt') < 0) return;
+  var x = a.extra || { max: a.ready, prev: null, cur: null }, t = a.target ? a.target.name : 'debt';
+  if (!(x.max > 0)) return toast('Nothing is safe to send right now.');
+  var both = (x.prev ? x.prev.left : 0) + (x.cur ? x.cur.left : 0), start = r2(both > 0 ? Math.min(x.max, both) : x.max);
+  openModal({ title: 'Extra to ' + t, sub: 'Up to ' + money(x.max, true) + ' is safe to send today. It\'s dated today, so it comes off checking now.',
+    fields: [{ id:'amount', label:'Amount', type:'money', value: start, required:true }, { id:'split', type:'note', html: '<span id="xSplit">' + esc(extraWords(x, start)) + '</span>' }],
+    onSave: function (v) {
+      if (!(v.amount > 0)) { syncing(false); return toast('Enter an amount.'); }
+      if (v.amount > x.max + 0.004) { syncing(false); return toast('Up to ' + money(x.max, true) + ' is safe right now.'); }
+      var sp = x.cur ? extraSplit(x, v.amount) : { prev: 0, cur: v.amount }, from = extraFrom(x, v.amount);
+      var note = ('Extra to debt' + (from ? ': ' + from : '') + ((a.freed || []).length ? ' (incl. ' + a.freed.map(function (f) { return f.name + ' ' + money(f.amount, true) + ' skipped'; }).join(', ') + ')' : '')).slice(0, 200);
+      var p = { date: today(), amount: v.amount, category: state.debtCategory, where: t, note: note, monthIdx: idx };
+      if (sp.prev > 0) p.leftover = { from: x.prev.key, amount: sp.prev };
+      call('addEntry', [p], function (r) { done(r, money(v.amount, true) + ' to ' + t + ' ✓' + (sp.prev > 0 ? ' (' + money(sp.prev, true) + ' from ' + x.prev.name + '\'s leftover)' : '')); });
+    } });
+  var f = $('f_amount'); if (f) f.addEventListener('input', function () { var n = Number(f.value.replace(/[$,]/g, '')); $('xSplit').textContent = extraWords(x, n); });
+}
+/** Amount panel for savings, never more than "Safe to move now" (the server caps it at Safe to send). */
 function allocPanel(kind) {
-  var a = state.allocate; if (!a || !(a.ready > 0) || (a.jobs || []).indexOf(kind === 'debt' ? 'debt' : 'savings') < 0) return;
-  var t = a.target ? a.target.name : '', sv = state.money.savings;
-  openModal({ title: kind === 'debt' ? 'Send to ' + t : a.jobs.indexOf('debt') < 0 ? 'Back to savings' : 'Put in savings', sub: 'Up to ' + money(a.ready, true) + ' is safe to move now.' + (kind === 'save' ? ' Savings goes up by this amount.' : ' It\'s logged as extra to ' + esc(t) + '.'),
+  if (kind === 'debt') return extraPanel();
+  var a = state.allocate; if (!a || !(a.ready > 0) || (a.jobs || []).indexOf('savings') < 0) return;
+  openModal({ title: a.jobs.indexOf('debt') < 0 ? 'Back to savings' : 'Put in savings', sub: 'Up to ' + money(a.ready, true) + ' is safe to move now.' + ' Savings goes up by this amount.',
     fields: [{ id:'amount', label:'Amount', type:'money', value: a.ready, required:true }],
     onSave: function (v) {
       if (!(v.amount > 0)) return toast('Enter an amount.');
       if (v.amount > a.ready + 0.004) { syncing(false); return toast('Up to ' + money(a.ready, true) + ' is safe right now.'); }
-      if (kind === 'debt') call('addEntry', [{ date: a.date, amount: v.amount, category: state.debtCategory, where: t, note: 'From ' + a.month + ' leftover' + ((a.freed || []).length ? ' (incl. ' + a.freed.map(function (f) { return f.name + ' ' + money(f.amount, true) + ' skipped'; }).join(', ') + ')' : ''), monthIdx: idx }], function (r) { done(r, money(v.amount, true) + ' to ' + t + ' ✓'); });
-      else call('moveMoney', [{ from: 'checking', to: 'savings', amount: v.amount, monthIdx: idx }], function (r) { done(r, money(v.amount, true) + ' to savings ✓'); });   // v25: checking goes down too
+      call('moveMoney', [{ from: 'checking', to: 'savings', amount: v.amount, monthIdx: idx }], function (r) { done(r, money(v.amount, true) + ' to savings ✓'); });   // v25: checking goes down too
     } });
 }
 function rewardLine(tc) {
@@ -1548,7 +1586,7 @@ function openSheet(only) {
   if (!state) return;
   if (!Array.isArray(only)) only = null;
   entry = { amt:'', neg:false, cat:'' }; showAmt();
-  $('note').value = ''; $('where').value = ''; $('date').value = today(); $('save').textContent = 'Save';
+  $('note').value = ''; $('where').value = ''; $('date').value = today(); $('save').textContent = 'Save'; dupOk = ''; $('dup').textContent = '';
   var mine = state.me + ' fun';
   $('cats').innerHTML = state.categories.filter(function (c) { return (!/ fun$/i.test(c) || c.toLowerCase() === mine.toLowerCase()) && (!only || only.indexOf(c) >= 0); }).map(function (c) {
     var l = String(c).toLowerCase();
@@ -1609,6 +1647,7 @@ function addTo(b0, p) {
   var e = { row: -1, sig: '', iso: p.date, date: MON[Number(d[1]) - 1] + ' ' + Number(d[2]), amount: r2(a), category: p.category, where: p.where, note: p.note, by: b.me, pending: true, waiting: !!p.waiting };
   b.recent.unshift(e); b.recent = b.recent.slice(0, 5);
   if (b.allocate && b.allocate.ready > 0) b.allocate.ready = r2(Math.max(0, b.allocate.ready - a));   // money out of checking: less is safe to move
+  if (b.allocate && b.allocate.extra && b.allocate.extra.max > 0) b.allocate.extra.max = r2(Math.max(0, b.allocate.extra.max - a));
   var v = mi && b.monthsData[mi];
   if (v) {
     var m = v.summary;
@@ -1668,10 +1707,32 @@ function sendWaiting() {
 }
 window.addEventListener('online', sendWaiting);
 $('date').addEventListener('change', function () { $('save').textContent = $('date').value > today() ? 'Plan it' : 'Save'; });
+/**
+ * v26: the same amount, place and day already logged (Lowe's $25 three times in November)? Ask once before saving:
+ * "Already logged — log it again?" One more tap saves it. Never blocks, never deletes. No place: the same category.
+ */
+var dupOk = '';
+function dupOf(p) {
+  if (!(p.amount > 0) || entry.moneyIn || !bundle || !bundle.monthsData) return null;
+  var d = p.date.split('-'), mi = bundle.months.indexOf(MON[Number(d[1]) - 1] + ' ' + d[0]) + 1, v = mi && bundle.monthsData[mi];
+  var place = function (e) { var w = String(e.where || '').trim().toLowerCase(); return w || '#' + String(e.category || '').toLowerCase(); };
+  var list = ((v && v.purchases) || []).concat(waiting());
+  return list.filter(function (e) { return (e.iso || e.date) === p.date && r2(e.amount) === r2(p.amount) && place(e) === place(p); })[0] || null;
+}
+function dupReset() { dupOk = ''; $('dup').textContent = ''; $('save').textContent = $('date').value > today() ? 'Plan it' : 'Save'; }
+['where', 'note', 'date'].forEach(function (id) { $(id).addEventListener('input', function () { if (dupOk) dupReset(); }); });
 $('save').onclick = function () {
-  if ($('save').disabled) return; $('save').disabled = true;
+  if ($('save').disabled) return;
   var payload = { reqId: rid(), date: $('date').value || today(), amount: amount(), category: entry.cat,
     where: $('where').value, note: $('note').value, monthIdx: idx };
+  var key = [payload.date, r2(payload.amount), String(payload.where).trim().toLowerCase(), payload.category].join('|'), twin = dupOf(payload);
+  if (twin && dupOk !== key) {
+    dupOk = key;
+    $('dup').textContent = money(twin.amount, true) + (twin.where ? ' at ' + twin.where : ' · ' + twin.category) + ' on ' + MON[Number(payload.date.slice(5, 7)) - 1] + ' ' + Number(payload.date.slice(8)) + ' is already logged' + (twin.by ? ' by ' + twin.by : '') + '.';
+    $('save').textContent = 'Already logged — log it again?';
+    return;
+  }
+  dupReset(); $('save').disabled = true;
   if (entry.moneyIn) { payload.amount = -Math.abs(payload.amount); payload.note = 'Money in' + (payload.note ? ': ' + payload.note : ''); }   // v25: a negative one-off
   var planned = payload.date > today();
   if (planned && !/^Planned\b/i.test(payload.note)) payload.note = 'Planned' + (payload.note ? ' · ' + payload.note : '');
