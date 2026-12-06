@@ -316,7 +316,7 @@
 
 <script>
 var BOOT = null;
-var APP_VERSION = 'v25.4';  // keep in step with CACHE in sw.js
+var APP_VERSION = 'v25.5';  // keep in step with CACHE in sw.js
 var ICONS = { 'groceries':'🛒','fast food':'🍔','shopping':'🏷️','gas':'⛽','dates':'💕','household & baby':'🍼',
   'medical':'💊','one-off (from margin)':'📌','debt payment':'📉','other':'📦','fixed bill (budgeted)':'🧾','from fund':'🏦' };
 var SHORT = { 'one-off (from margin)':'One-off','debt payment':'Debt','household & baby':'Household','fast food':'Fast food','fixed bill (budgeted)':'Bill','from fund':'Fund' };
@@ -614,22 +614,32 @@ function recHtml(e) {
     '<div class="amt" style="color:' + (e.amount < 0 ? 'var(--green)' : 'var(--text)') + '">' + (e.amount === null ? '' : money(e.amount, true)) + '</div>' +
     (canUndo ? '<span class="undo" data-undo="1">Undo</span>' : '') + '</button>';
 }
+/** v25.5 (Ask Larry Dec 5): what was bought comes first, newest first, so "did we log it?" is the first thing on screen;
+ *  then planned spends (soonest first), Left to spend, Flex spent and the one-offs as plain rows (the old one-line block
+ *  squeezed its label into a narrow column that ran under the amount). */
+var SPEND_SHOW = 10, spendAll = false;
 function renderSpend() {
-  var s = state, m = s.summary;
+  var s = state, m = s.summary, tk = today();
   var cats = ['All'].concat(s.purchases.some(function (p) { return isBankImport(p); }) ? ['Imported'] : [], s.categories.filter(function (c) { return s.purchases.some(function (p) { return p.category === c; }); }));
   if (cats.indexOf(filter) < 0) filter = 'All';
-  var ps = s.purchases.filter(function (p) { return filter === 'All' || p.category === filter || (filter === 'Imported' && isBankImport(p)); })
-    .sort(function (a, b) { return a.iso < b.iso ? 1 : a.iso > b.iso ? -1 : b.row - a.row; });
-  var tot = ps.reduce(function (t, p) { return t + (p.amount || 0); }, 0);
+  var ps = s.purchases.filter(function (p) { return filter === 'All' || p.category === filter || (filter === 'Imported' && isBankImport(p)); });
+  var ahead = function (p) { return p.planned || p.iso > tk; };
+  var done = ps.filter(function (p) { return !ahead(p); }).sort(function (a, b) { return a.iso < b.iso ? 1 : a.iso > b.iso ? -1 : b.row - a.row; });
+  var plan = ps.filter(ahead).sort(function (a, b) { return a.iso < b.iso ? -1 : a.iso > b.iso ? 1 : a.row - b.row; });
+  var sum = function (l) { return l.reduce(function (t, p) { return t + (p.amount || 0); }, 0); };
+  var shown = spendAll ? done : done.slice(0, SPEND_SHOW);
   var oo = s.oneOffs || { planned: 0, used: 0, items: [] };
-  $('p-spend').innerHTML = '<div class="card rows" style="margin-top:4px">' +
-    (oo.items.length ? row('One-offs this month', money(oo.used, true) + ' used' + (oo.planned ? ' · ' + money(oo.planned, true) + ' planned' : ''), { small: oo.items.map(function (x) { return x.where + ' ' + money(x.amount); }).join(' · ') }) : '') +
-    row('Flex spent', money(m.flexSpent) + ' <span class="muted">/ ' + money(m.flexBudget) + '</span>', { act:'view', arg:'breakdown' }) + '</div>' +
-    catsHtml(s) +
-    '<div class="fchips" style="margin-top:12px">' + cats.map(function (c) {
+  $('p-spend').innerHTML = '<div class="fchips" style="margin-top:4px">' + cats.map(function (c) {
       return '<button data-filter="' + esc(c) + '" class="' + (c === filter ? 'on' : '') + '">' + (c === 'All' ? 'All' : icon(c) + ' ' + esc(SHORT[c.toLowerCase()] || c)) + '</button>';
-    }).join('') + '</div><div class="sec"><span>' + ps.length + ' entries</span><span>' + money(tot, true) + '</span></div>' +
-    '<div class="card" style="margin-top:6px">' + (ps.length ? ps.map(recHtml).join('') : '<div class="muted">Nothing logged.</div>') + '</div>';
+    }).join('') + '</div><div class="sec"><span>' + done.length + (done.length === 1 ? ' entry' : ' entries') + ', newest first</span><span>' + money(sum(done), true) + '</span></div>' +
+    '<div class="card" id="spendList" style="margin-top:6px">' + (shown.length ? shown.map(recHtml).join('') : '<div class="muted">Nothing logged.</div>') +
+    (done.length > shown.length ? '<button class="link" data-act="spendall"><span>Show all ' + done.length + '</span><span>›</span></button>' : '') + '</div>' +
+    (plan.length ? '<div class="sec"><span>Planned, soonest first</span><span>' + money(sum(plan), true) + '</span></div><div class="card" id="spendPlanned" style="margin-top:6px">' + plan.map(recHtml).join('') + '</div>' : '') +
+    catsHtml(s) +
+    '<div class="card rows" style="margin-top:12px">' + row('Flex spent', money(m.flexSpent) + ' <span class="muted">/ ' + money(m.flexBudget) + '</span>', { act:'view', arg:'breakdown' }) + '</div>' +
+    (oo.items.length ? '<div class="sec"><span>One-offs this month</span></div><div class="card rows" id="oneOffs" style="margin-top:6px">' +
+      row('Used so far', money(oo.used, true)) + (oo.planned ? row('Still planned', money(oo.planned, true)) : '') +
+      oo.items.map(function (x) { return row(x.where, money(x.amount, true), { small: x.date + (x.planned ? ' · planned' : '') }); }).join('') + '</div>' : '');
 }
 /** Ask Larry Dec 1: each spending category in dollars ("$84 left of $200 this month"), per week, then the %. */
 function catsHtml(s) {
@@ -767,7 +777,7 @@ document.addEventListener('click', function (e) {
   if (t.hasAttribute('data-up')) return confirmPlanned(Number(g('data-up')));
   if (t.hasAttribute('data-debt')) return debtPanel(Number(g('data-debt')));
   if (t.hasAttribute('data-bill')) return editBill(Number(g('data-bill')));
-  if (t.hasAttribute('data-filter')) { filter = g('data-filter'); return renderSpend(); }
+  if (t.hasAttribute('data-filter')) { filter = g('data-filter'); spendAll = false; return renderSpend(); }
   var a = g('data-act'), r = Number(g('data-row'));
   if (a === 'budget') editBudget(r);
   if (a === 'min') editMin(r);
@@ -790,6 +800,7 @@ document.addEventListener('click', function (e) {
   if (a === 'cover') coverPanel(g('data-arg'));
   if (a === 'reward') editReward(r);
   if (a === 'textsize') textSizePanel();
+  if (a === 'spendall') { spendAll = true; renderSpend(); }
   if (a === 'logring') { var lr = state.rings.filter(function (x) { return x.key === g('data-arg'); })[0]; if (lr) { view = null; $('view').classList.remove('open'); openSheet(ringLoggable(lr)); } }
   if (a === 'cistart') openView('checkin');
   if (a === 'cilater') skipCheckin();
