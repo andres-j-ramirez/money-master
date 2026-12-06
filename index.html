@@ -319,7 +319,7 @@
 
 <script>
 var BOOT = null;
-var APP_VERSION = 'v26.1';  // keep in step with CACHE in sw.js
+var APP_VERSION = 'v27';  // keep in step with CACHE in sw.js
 var ICONS = { 'groceries':'🛒','fast food':'🍔','shopping':'🏷️','gas':'⛽','dates':'💕','household & baby':'🍼',
   'medical':'💊','one-off (from margin)':'📌','debt payment':'📉','other':'📦','fixed bill (budgeted)':'🧾','from fund':'🏦' };
 var SHORT = { 'one-off (from margin)':'One-off','debt payment':'Debt','household & baby':'Household','fast food':'Fast food','fixed bill (budgeted)':'Bill','from fund':'Fund' };
@@ -726,7 +726,7 @@ function renderMore() {
     group('Together', [['checkin', 'Monthly check-in', s.checkin && s.checkin.total ? s.checkin.total + ' so far' : ''], ['wins', 'Wins', (s.wins || []).length ? String(s.wins.length) : ''],
       ['ask', 'Ask Larry', s.ask.length ? s.ask.length + ' sent' : '']]) +
     group('Plan', [['funds', 'Funds', openFunds + ' open'], ['plan', 'Plan ahead', s.changes.length ? s.changes.length + ' scheduled' : ''], ['budgets', 'Income & budgets', ''], ['safe', 'Safe to send & paydays', ''],
-      ['allocate', 'Give the leftover a job', s.allocate && s.allocate.ready > 0 ? money(s.allocate.ready) + ' safe now' : '']]) +
+      ['allocate', 'Move money today', s.allocate && s.allocate.ready > 0 ? money(s.allocate.ready) + ' safe now' : '']]) +
     group('Tools', [['balance', 'Update checking', s.money && s.money.checking ? money(s.money.checking.now !== undefined ? s.money.checking.now : s.money.checking.balance) : '', 'act', 'checking'], ['move', 'Move money (checking ⇄ savings)', '', 'act'],
       ['import', s.feed && s.feed.connected ? 'Import from the bank' : 'Import ' + bankName() + ' CSV', s.feed && s.feed.pending ? s.feed.pending + ' to look at' : ''], ['breakdown', 'Month breakdown', ''], ['activity', 'Activity', ''], ['audit', 'Check against the Sheet', ''], ['textsize', 'Text size', textSizeName(), 'act']]) +
     '<div class="foot">Signed in as ' + esc(s.me) + ' · updates live on both phones<br>App ' + APP_VERSION + '</div>';
@@ -865,11 +865,7 @@ function renderView() {
   } else if (v.name === 'ask') {
     title = 'Ask Larry';
     html = '<div class="msub muted" style="font-size:0.824rem;margin:4px 0 10px">Goes to the Ask Larry tab. Larry reads new requests and replies here.</div>' +
-      '<textarea id="askText" placeholder="What should Larry fix or change?"></textarea><button class="save" style="margin-top:10px" data-act="ask">Send</button>' +
-      outbox().map(function (o) { return { date: 'now', text: o.text, status: 'Sending…', from: s.me, reply: '' }; }).concat(s.ask).map(function (a) {
-        return '<div class="bubble"><div class="meta"><span>' + esc(a.date) + (a.from ? ' · ' + esc(a.from) : '') + '</span><span>' + esc(a.status) + '</span></div>' + esc(a.text) +
-          (a.reply ? '<div class="reply">Larry: ' + esc(a.reply) + '</div>' : '') + '</div>';
-      }).join('');
+      '<textarea id="askText" placeholder="What should Larry fix or change?"></textarea><button class="save" style="margin-top:10px" data-act="ask">Send</button>' + askListHtml(s);
   } else if (v.name === 'wins') {
     title = 'Wins';
     html = (s.wins || []).length ? '<div class="card rows">' + s.wins.map(function (w) { return row(w.text, '', { small: w.when }); }).join('') + '</div>'
@@ -919,7 +915,7 @@ function renderView() {
       }).join('') + '</div>';
     html += '<button class="save" style="margin-top:14px;background:var(--card2);color:var(--blue)" data-act="moneyset">Cushion, Baby Step 1 and paydays</button>';
   } else if (v.name === 'allocate') {
-    title = 'Give it a job'; html = allocateHtml(s);
+    title = 'Move money today'; html = allocateHtml(s);
   } else if (v.name === 'import') {
     title = 'Import from ' + bankName();
     var P = v.preview;
@@ -1014,7 +1010,7 @@ function renderView() {
 
 /* ---- edit panel ---- */
 function openModal(o) {
-  modal = o; $('mSave').textContent = 'Save';
+  modal = o; $('mSave').textContent = o.saveLabel || 'Save';
   $('mTitle').textContent = o.title; $('mSub').innerHTML = o.sub || '';
   $('mFields').innerHTML = o.fields.map(function (f) {
     var v = f.value === undefined || f.value === null ? '' : f.value, inp, id = 'f_' + f.id;
@@ -1054,6 +1050,8 @@ $('mSave').onclick = function () {
   if (!modal || busy) return; var v = vals();
   var bad = modal.fields.filter(function (f) { return f.required && (v[f.id] === '' || (typeof v[f.id] === 'number' && isNaN(v[f.id]))); })[0];
   if (bad) return toast('Enter ' + bad.label.toLowerCase() + '.');
+  var why = modal.check ? modal.check(v) : '';                       // v27: a plain question that must be answered
+  if (why) return toast(why);
   var fn = modal.onSave; closeModal(); syncing(true); fn(v);      // close at once; the server answer refreshes in the background
 };
 $('mDelete').onclick = function () {
@@ -1274,14 +1272,15 @@ function allocateHtml(s) {
     '<div class="muted" style="font-size:0.824rem">' + esc(a.month) + (a.closing ? ' (closed)' : '') + ' leftover: ' + money(Math.max(0, a.left), true) +
       (a.planned ? ' after the rest of the month\'s spending' : ' after bills, flex and one-offs') + '</div>' +
     (a.planned && a.sheetLeft > a.left + 0.004 ? '<div class="muted" style="font-size:0.765rem">The Sheet shows ' + money(a.sheetLeft, true) + ' so far; the month isn\'t over.</div>' : '') +
-    (a.sent > 0 ? '<div class="muted" style="font-size:0.765rem">' + money(a.sent, true) + ' already went to debt this month.</div>' : '') +
+    (a.sent > 0 && !(a.went || []).length ? '<div class="muted" style="font-size:0.765rem">' + money(a.sent, true) + ' already went to debt this month.</div>' : '') +
     (a.why ? '<div style="font-size:0.882rem;margin-top:8px">' + esc(a.why) + '</div>' : '') +
     (a.payChanges || []).map(function (p) { return '<div class="muted" style="font-size:0.765rem;margin-top:4px">' + esc(poss(p.who)) + ' ' + esc(p.label) + ' paycheck is ' + money(Math.abs(p.diff), true) + (p.diff < 0 ? ' less' : ' more') + (p.note ? ' (' + esc(p.note) + ')' : '') + '.</div>'; }).join('') +
     (a.payExtra || []).map(function (p) { return '<div class="muted" style="font-size:0.765rem;margin-top:4px">' + esc(poss(p.who)) + ' ' + esc(p.label) + ' paycheck is ' + money(Math.abs(p.diff), true) + (p.diff < 0 ? ' less' : ' more') + (p.note ? ' (' + esc(p.note) + ')' : '') +
       '. It\'s the 3rd in ' + ['January','February','March','April','May','June','July','August','September','October','November','December'][Number(p.date.slice(5, 7)) - 1] + ' and the budget counts 2, so the leftover stays the same.</div>'; }).join('') +
     ((a.freed || []).length ? '<div class="muted" style="font-size:0.765rem;margin-top:4px">Freed this month: ' + a.freed.map(function (f) { return esc(f.name) + ' ' + money(f.amount, true) + ' (skipped)'; }).join(', ') + '</div>' : '') +
     (s.money.safe && s.money.safe.groceryByPace ? '<div class="muted" style="font-size:0.765rem;margin-top:4px">Groceries are counted at your recent ~' + money(s.money.safe.groceryPace) + '/week. Spend less and this frees up on its own.</div>' : '') + '</div>';
-  if (a.left <= 0) return html + '<div class="card muted">Nothing left over to give a job right now. That\'s okay: the plan still works.</div>' + fundsHtml(a, open);   // v25: set-asides still show
+  html += '<div class="sec"><span>Move money today</span></div>' + moveTodayHtml(s) + wentHtml(a);   // v27: one checklist, in order
+  if (a.left <= 0) return html + '<div class="card muted">Nothing left over to give a job right now. That\'s okay: the plan still works.</div>';   // v27: set-asides are in "Move money today"
   html += '<div class="sec"><span>Is it safe to move?</span></div><div class="card" style="margin-top:6px">' + a.checks.map(function (c) {
       return '<div class="ck"><i style="color:' + (c.ok ? 'var(--green)' : 'var(--amber)') + '">' + (c.ok ? '✓' : '○') + '</i><span>' + esc(c.text) + '</span></div>';
     }).join('') + (a.ok ? '<div style="margin-top:8px;font-size:0.941rem">Safe to move now: <b>' + money(a.ready, true) + '</b></div>'
@@ -1297,15 +1296,42 @@ function allocateHtml(s) {
     (t ? '<div class="muted" style="font-size:0.765rem;margin-top:4px">' + (t.interest !== null ? esc(t.name) + ' costs about ' + money(t.interest, true) + ' a month in interest (APR ' + (t.apr * 100).toFixed(2).replace(/\.?0+$/, '') + '%).' : 'Add ' + esc(t.name) + '\'s APR on Debts to see what it costs in interest.') + '</div>' : '') + '</div>';
   if (debtOk && (a.extra ? a.extra.max : a.ready) > 0) html += '<button class="save" style="margin-top:14px" data-act="allocdebt">Extra to ' + esc(t ? t.name : 'debt') + '</button>' +
     '<button class="save" style="margin-top:10px;background:var(--card2);color:var(--blue)" data-act="allocsave">Put some in savings</button>';
-  return html + fundsHtml(a, open);
+  return html;
 }
-/** The month's fund set-asides, to tick off as they move (v25: on the month's first payday, after that paycheck). */
-function fundsHtml(a, open) {
-  var html = '';
-  if (a.funds.length) html += '<div class="sec"><span>Fund set-asides (' + esc(a.month) + ')</span></div><div class="card" style="margin-top:6px">' + a.funds.map(function (f) {
-      return '<div class="r" style="display:flex;align-items:center;gap:10px;min-height:44px"><button class="chk' + (f.moved ? ' on' : '') + '" data-fundmove="' + f.row + '" data-m="' + a.idx + '" aria-label="' + esc(f.name) + ' moved">' + (f.moved ? '✓' : '') +
+/** v27: one checklist, in order: balance → set-asides → savings → extra to debt. */
+function moveTodayHtml(s) {
+  var a = s.allocate; if (!a) return '';
+  var fn = a.fundsNow || { list: [], idx: idx, month: '' }, left = fn.list.filter(function (f) { return !f.moved; });
+  var bs = s.money.babySteps.bs1, t = a.target ? a.target.name : 'debt', x = a.extra || { max: a.ready }, jobs = a.jobs || [];
+  var sm = function (t2) { return '<div class="muted" style="font-size:0.824rem">' + t2 + '</div>'; };
+  var btn = function (act, label, arg, quiet) { return '<button class="save" style="margin-top:8px' + (quiet ? ';background:var(--card2);color:var(--blue)' : '') + '" data-act="' + act + '"' + (arg ? ' data-arg="' + arg + '"' : '') + '>' + label + '</button>'; };
+  var step = function (n, state2, title, body) {
+    var c = state2 === 'ok' ? 'var(--green)' : state2 === 'todo' ? 'var(--amber)' : 'var(--muted)';
+    return '<div class="ck" style="padding:8px 0"><i style="color:' + c + ';font-weight:700">' + (state2 === 'ok' ? '✓' : n) + '</i><div style="flex:1"><div style="font-weight:600">' + title + '</div>' + body + '</div></div>';
+  };
+  var c0 = a.checks[0];
+  var funds = fn.list.length ? fn.list.map(function (f) {
+      return '<div style="display:flex;align-items:center;gap:10px;min-height:44px"><button class="chk' + (f.moved ? ' on' : '') + '" data-fundmove="' + f.row + '" data-m="' + fn.idx + '" aria-label="' + esc(f.name) + ' moved">' + (f.moved ? '✓' : '') +
         '</button><span style="flex:1;font-size:0.882rem">' + (f.moved ? esc(f.name) + ': ' + money(f.moved.amount, true) + ' moved' : 'Move ' + money(f.amount, true) + ' to savings for ' + esc(f.name)) + '</span></div>';
-    }).join('') + '<div class="muted" style="font-size:0.765rem;margin-top:4px">' + (a.setAsideOn ? 'Move them on ' + esc(a.setAsideOn) + ', after the month\'s first paycheck. ' : '') + 'Already in the budget, so they don\'t use the leftover.' + (open.length ? '' : ' All moved ✓') + '</div></div>';
+    }).join('') + sm((fn.on ? 'After the ' + esc(fn.on) + ' paycheck. ' : '') + 'Already in the budget, so they don\'t use the leftover.') : sm('Nothing to set aside in ' + esc(fn.month) + '.');
+  var saveTxt = a.refill > 0.004 ? sm('Back to ' + money(bs.target) + ': ' + money(a.refill, true) + ' to go.') + (jobs.indexOf('savings') >= 0 ? btn('allocsave', 'Back to savings') : sm('After step 1.')) : sm('Has the ' + money(bs.target) + ' starter emergency fund.');
+  var debtTxt = jobs.indexOf('debt') >= 0 && x.max > 0 ? sm('Up to ' + money(x.max, true) + ' is safe today.') + btn('allocdebt', 'Extra to ' + esc(t)) :
+    sm(a.refill > 0.004 ? 'After savings is back to ' + money(bs.target) + '.' : !c0.ok ? 'After step 1.' : 'Not today: ' + esc(a.why || 'the checks below aren\'t all green yet.'));
+  return '<div class="card" style="margin-top:6px">' +
+    step(1, c0.ok ? 'ok' : 'todo', 'Checking balance', sm(esc(c0.text)) + (c0.ok ? '' : btn('balance', 'Update checking', 'checking'))) +
+    step(2, fn.list.length && !left.length ? 'ok' : fn.list.length ? 'todo' : 'none', 'Set-asides (' + esc(fn.month) + ')', funds) +
+    step(3, a.refill > 0.004 ? 'todo' : 'ok', 'Savings', saveTxt) +
+    step(4, 'none', 'Extra to ' + esc(t), debtTxt) + '</div>';
+}
+/** v27: where the page month's leftover went (debt payments and savings moves, the first week's too). */
+function wentHtml(a) {
+  var rows2 = function (w) { return w.map(function (x) {
+      return row(x.kind === 'savings' ? 'To savings' : 'To ' + x.to, money(x.amount, true), { small: shortDay(x.date) + (x.of > x.amount + 0.004 ? ' · part of ' + money(x.of, true) : '') });
+    }).join(''); };
+  var w = a.went || [], p = a.prevWent, html = '';
+  if (w.length) html += '<div class="sec"><span>Where ' + esc(a.month) + '\'s leftover went</span></div><div class="card rows" style="margin-top:6px">' + rows2(w) +
+    row('Still without a job', money(Math.max(0, a.left), true), { total: true }) + '</div>';
+  if (p && p.list.length) html += '<div class="sec"><span>' + esc(p.month) + '\'s leftover: all given a job ✓</span></div><div class="card rows" style="margin-top:6px">' + rows2(p.list) + '</div>';
   return html;
 }
 /**
@@ -1427,13 +1453,15 @@ function editBalance(acct) {
   var cur = acct === 'checking' ? state.money.checking : state.money.savings;
   // v24: an autopay due today may or may not be in the number yet. Ask; unticked (the safe side) keeps it in the forecast.
   var auto = acct === 'checking' ? (state.money.autopayToday || []) : [];
-  openModal({ title: (acct === 'checking' ? 'Checking' : 'Savings') + ' balance', sub: 'Type what the ' + esc(bankName()) + ' app shows. From then on, what you add in this app comes off it (or adds to it) until the next one.' + (acct === 'savings' ? ' Also updates "Already in savings" on the Dashboard.' : '') +
-      (auto.length ? ' Autopay due today: tick it only if the bank already shows it.' : ''),
+  // v27: one plain question per autopay due today (no default), so it is never taken off twice.
+  openModal({ title: (acct === 'checking' ? 'Checking' : 'Savings') + ' balance', sub: 'Type exactly what the ' + esc(bankName()) + ' app shows. Don\'t take anything off yourself: this app does that. From then on, what you add here comes off it (or adds to it) until the next one.' + (acct === 'savings' ? ' Also updates "Already in savings" on the Dashboard.' : ''),
     fields: [{ id:'balance', label:'Balance', type:'money', value: cur ? cur.balance : '', required:true }, { id:'asOf', label:'As of', type:'date', value: today() }]
-      .concat(auto.map(function (b, i) { return { id: 'out' + i, type: 'bool', label: b.label + ' ' + money(b.amount, true) + ' already came out' }; })),
+      .concat(auto.map(function (b, i) { return { id: 'out' + i, type: 'select', label: 'Is ' + b.label + ' ' + money(b.amount, true) + ' (due today) already in that balance?', value: '',
+        options: [['', 'Pick one'], ['yes', 'Yes, the bank already shows it'], ['no', 'Not yet']] }; })),
+    check: function (v) { if (acct !== 'checking' || v.asOf !== today()) return ''; var miss = auto.filter(function (b, i) { return !v['out' + i]; })[0]; return miss ? 'One question: is ' + miss.label + ' already in that balance?' : ''; },
     onSave: function (v) {
       var req = { account: acct, balance: v.balance, asOf: v.asOf, monthIdx: idx };
-      if (acct === 'checking' && v.asOf === today()) req.alreadyOut = auto.filter(function (b, i) { return v['out' + i]; }).map(function (b) { return b.label; });
+      if (acct === 'checking' && v.asOf === today()) req.alreadyOut = auto.filter(function (b, i) { return v['out' + i] === 'yes'; }).map(function (b) { return b.label; });
       call('setBalance', [req], function (s) { done(s, 'Balance updated'); }); } });
 }
 /** v25: move money between checking and savings (both show it right away, on both phones). */
@@ -1534,8 +1562,31 @@ function addLine() {
     onSave: function (v) { call('addBudgetLine', [{ section:v.section, label:v.label, amount:v.amount, fromIdx:v.from, endIdx:v.end || 0, monthIdx:idx }], function (res) { done(res.state, 'Added'); }); } });
 }
 function outbox(v) { try { if (v) localStorage.setItem('budget.outbox', JSON.stringify(v)); return JSON.parse(localStorage.getItem('budget.outbox') || '[]'); } catch (e) { return v || []; } }
-function sendAsk() {
+/** v27: open requests first, then the done ones (with Larry's reply), so a done request isn't sent again. */
+function askDone(a) { return /^done$/i.test(String(a.status || '').trim()); }
+function askListHtml(s) {
+  var bubble = function (a) {
+    return '<div class="bubble"><div class="meta"><span>' + esc(a.date) + (a.from ? ' · ' + esc(a.from) : '') + '</span><span' + (askDone(a) ? ' style="color:var(--green)"' : '') + '>' + (askDone(a) ? 'Done ✓' : esc(a.status)) + '</span></div>' + esc(a.text) +
+      (a.reply ? '<div class="reply">Larry: ' + esc(a.reply) + '</div>' : '') + '</div>';
+  };
+  var open = outbox().map(function (o) { return { date: 'now', text: o.text, status: 'Sending…', from: s.me, reply: '' }; }).concat(s.ask.filter(function (a) { return !askDone(a); }));
+  var done = s.ask.filter(askDone);
+  return (open.length ? '<div class="sec"><span>Waiting for Larry</span></div>' + open.map(bubble).join('') : '') +
+    (done.length ? '<div class="sec"><span>Done ✓ (no need to send these again)</span></div>' + done.map(bubble).join('') : '');
+}
+/** The done request most like this text (most of its words in common), or null. */
+function askLike(txt) {
+  var words = function (t) { return (String(t).toLowerCase().match(/[a-z]{4,}/g) || []).filter(function (w, i, l) { return l.indexOf(w) === i; }); };
+  var w = words(txt), best = null, top = 0; if (w.length < 3) return null;
+  (state.ask || []).filter(askDone).forEach(function (a) { var aw = words(a.text), hit = w.filter(function (x) { return aw.indexOf(x) >= 0; }).length / w.length; if (hit > top) { top = hit; best = a; } });
+  return top >= 0.6 ? best : null;
+}
+function sendAsk(force) {
   var txt = $('askText').value.trim(); if (!txt) return;
+  var like = force ? null : askLike(txt);
+  if (like) return openModal({ title: 'Already done?', saveLabel: 'Send anyway', sub: 'Larry marked one like it done (' + esc(like.date) + '): “' + esc(like.text.slice(0, 160)) + (like.text.length > 160 ? '…' : '') + '”' +
+    (like.reply ? '<br><br>Larry: ' + esc(like.reply) : '') + '<br><br>If it still looks the same on your phone, close the app and open it again to get the newest version.', fields: [],
+    onSave: function () { syncing(false); sendAsk(true); } });
   var q = outbox(); q.push({ text: txt, reqId: rid(), tries: 0 }); outbox(q);
   $('askText').value = ''; toast('Sent to Larry ✓'); renderView(); flushOutbox();
 }
