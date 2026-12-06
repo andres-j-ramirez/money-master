@@ -319,7 +319,7 @@
 
 <script>
 var BOOT = null;
-var APP_VERSION = 'v26';  // keep in step with CACHE in sw.js
+var APP_VERSION = 'v26.1';  // keep in step with CACHE in sw.js
 var ICONS = { 'groceries':'🛒','fast food':'🍔','shopping':'🏷️','gas':'⛽','dates':'💕','household & baby':'🍼',
   'medical':'💊','one-off (from margin)':'📌','debt payment':'📉','other':'📦','fixed bill (budgeted)':'🧾','from fund':'🏦' };
 var SHORT = { 'one-off (from margin)':'One-off','debt payment':'Debt','household & baby':'Household','fast food':'Fast food','fixed bill (budgeted)':'Bill','from fund':'Fund' };
@@ -854,10 +854,11 @@ function renderView() {
       (list.length ? list.map(recHtml).join('') : '<div class="muted">None this month.</div>') + '</div>';
   } else if (v.name === 'budgets') {
     title = 'Income & budgets';
+    var retiredRows = (s.funds || []).filter(function (f) { return f.status === 'Closed'; }).map(function (f) { return f.row; });
     html = '<div class="msub muted" style="font-size:0.824rem;margin:4px 0">' + esc(monthName()) + '. A change carries into later months until a month has its own number.</div>' +
       s.budget.filter(function (sec) { return sec.lines.length || sec.key === 'planned'; }).map(function (sec) {
         return '<div class="sec"><span>' + esc(sec.label) + '</span></div><div class="card rows" style="margin-top:6px">' +
-          sec.lines.map(function (l) {
+          sec.lines.filter(function (l) { return !(Math.abs(l.value) < 0.005 && retiredRows.indexOf(l.row) >= 0); }).map(function (l) {   // v26.1: a closed fund's $0 line
             return row(l.label, money(l.value, true), { act: l.kind === 'formula' ? '' : 'budget', row:l.row, small: l.perMonth ? 'set month by month' : l.kind === 'set' ? 'set this month' : '' });
           }).join('') + (sec.total ? row(sec.total.label, money(sec.total.value, true), { total:true }) : '') + '</div>';
       }).join('');
@@ -962,7 +963,7 @@ function renderView() {
     }
   } else if (v.name === 'funds') {
     title = 'Funds';
-    var open = (s.funds || []).filter(function (f) { return f.status !== 'Closed'; }), closed = (s.funds || []).filter(function (f) { return f.status === 'Closed'; });
+    var open = (s.funds || []).filter(function (f) { return f.status !== 'Closed'; }), closed = (s.funds || []).filter(function (f) { return f.status === 'Closed' && (Math.abs(f.saved) > 0.004 || (f.history || []).length); });   // v26.1: a retired fund with nothing in it is gone
     var fm = function (row) { return (s.fundsMonth || []).filter(function (x) { return x.row === row; })[0] || { amount: 0, moved: null, skipped: null }; };
     var setAside = open.reduce(function (t, f) { return t + fm(f.row).amount; }, 0), movedN = open.filter(function (f) { return fm(f.row).moved; }).length;
     html = '<div class="msub muted" style="font-size:0.824rem;margin:4px 0">Money set aside in the savings buckets for planned costs. ' + esc(monthName()) + ': ' +
